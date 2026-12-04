@@ -115,3 +115,18 @@ export const DEFAULT_UNIT_PRICE_USD = 0.015;
 // so a fresh install is locked down until billing is wired up.
 export const ALLOW_SELF_REDEEM =
   (process.env.ALLOW_SELF_REDEEM || 'false').toLowerCase() === 'true';
+
+// --- Phase 3 Origin Wallets & Trust-Inherited Derived Passkey ID (AX-1A/B/C) ---
+// All flags default to false so fresh installs remain inert until reviewed and enabled.
+export const PHASE3_WALLETS_ENABLED =
+  (process.env.PHASE3_WALLETS_ENABLED || 'false').toLowerCase() === 'true';
+export const PHASE3_EUDI_ENABLED =
+  (process.env.PHASE3_EUDI_ENABLED || 'false').toLowerCase() === 'true';
+export const PHASE3_GOOGLE_MDL_ENABLED =
+  (process.env.PHASE3_GOOGLE_MDL_ENABLED || 'false').toLowerCase() === 'true';
+export const PHASE3_APPLE_MDL_ENABLED =
+  (process.env.PHASE3_APPLE_MDL_ENABLED || 'false').toLowerCase() === 'true';
+export const PHASE3_DERIVED_PASSKEY_ENABLED =
+  (process.env.PHASE3_DERIVED_PASSKEY_ENABLED || 'false').toLowerCase() === 'true';
+export const PHASE3_ATTESTATION_SECRET = process.env.PHASE3_ATTESTATION_SECRET || '';
+export const PHASE3_TRUSTED_ISSUERS_JSON = process.env.PHASE3_TRUSTED_ISSUERS_JSON || '[]';

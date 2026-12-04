@@ -11,6 +11,7 @@
     "start": "node dist/index.js",
     "dev": "tsx watch src/index.ts",
     "lint": "tsc --noEmit",
+    "test:phase3": "tsx src/scripts/verify-phase3.ts",
     "seed:credential": "tsx src/scripts/seed-credential.ts",
     "grant:credits": "tsx src/scripts/grant-credits.ts",
     "revoke:credits": "tsx src/scripts/revoke-credits.ts"

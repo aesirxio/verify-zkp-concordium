@@ -1,7 +1,20 @@
 import express from 'express';
 import cors from 'cors';
 
-import { CORS_ORIGINS, NETWORK, NODE_ENV, PORT, VERIFIER_SERVICE_URL } from './config.js';
+import {
+  CORS_ORIGINS,
+  NETWORK,
+  NODE_ENV,
+  PHASE3_APPLE_MDL_ENABLED,
+  PHASE3_ATTESTATION_SECRET,
+  PHASE3_DERIVED_PASSKEY_ENABLED,
+  PHASE3_EUDI_ENABLED,
+  PHASE3_GOOGLE_MDL_ENABLED,
+  PHASE3_TRUSTED_ISSUERS_JSON,
+  PHASE3_WALLETS_ENABLED,
+  PORT,
+  VERIFIER_SERVICE_URL,
+} from './config.js';
 import { createRoute } from './routes/create.js';
 import { verifyRoute } from './routes/verify.js';
 import { statusRoute } from './routes/status.js';
@@ -9,6 +22,16 @@ import proofsDirectRouter from './routes/proofs-direct.js';
 import proofsBatchRouter from './routes/proofs-batch.js';
 import proofsVerifyRouter from './routes/proofs-verify.js';
 import usageRouter from './routes/usage.js';
+import { createPhase3Router } from './routes/phase3-wallets.js';
+import { DerivedPasskeyRegistry } from './phase3/derived-passkey.js';
+import {
+  Phase3PresentationManager,
+  createConcordiumIdpAdapter,
+  createEudiAgeAdapter,
+  createEudiPidAdapter,
+  createMdlWalletAdapter,
+} from './phase3/origin-verifiers.js';
+import type { TrustedSdJwtIssuer } from './phase3/sd-jwt.js';
 import { errorHandler } from './middleware/errors.js';
 
 const app = express();
@@ -48,6 +71,36 @@ app.use('/v1', proofsDirectRouter);
 app.use('/v1', proofsBatchRouter);
 app.use('/v1', proofsVerifyRouter);
 app.use('/v1', usageRouter);
+
+// Phase 3 Origin Wallets & Trust-Inherited Derived Passkeys (AX-1A/B/C, inert by default).
+let phase3TrustedIssuers: TrustedSdJwtIssuer[] = [];
+try {
+  const parsed = JSON.parse(PHASE3_TRUSTED_ISSUERS_JSON);
+  if (Array.isArray(parsed)) phase3TrustedIssuers = parsed as TrustedSdJwtIssuer[];
+} catch {
+  phase3TrustedIssuers = [];
+}
+const phase3Manager = new Phase3PresentationManager({
+  adapters: [
+    createConcordiumIdpAdapter({ enabled: false, environment: NETWORK === 'mainnet' ? 'production' : 'testnet' }),
+    createEudiPidAdapter({ trustedIssuers: phase3TrustedIssuers, enabled: PHASE3_EUDI_ENABLED && phase3TrustedIssuers.length > 0 }),
+    createEudiAgeAdapter({ trustedIssuers: phase3TrustedIssuers, enabled: PHASE3_EUDI_ENABLED && phase3TrustedIssuers.length > 0 }),
+    createMdlWalletAdapter({ walletId: 'google-mdl', enabled: PHASE3_GOOGLE_MDL_ENABLED && false }),
+    createMdlWalletAdapter({ walletId: 'apple-mdl', enabled: PHASE3_APPLE_MDL_ENABLED && false }),
+  ],
+});
+const phase3PasskeyRegistry = new DerivedPasskeyRegistry({
+  attestationSecret: PHASE3_ATTESTATION_SECRET || undefined,
+});
+app.use(
+  '/v2/phase3',
+  createPhase3Router({
+    enabled: PHASE3_WALLETS_ENABLED,
+    derivedPasskeyEnabled: PHASE3_DERIVED_PASSKEY_ENABLED,
+    presentationManager: phase3Manager,
+    passkeyRegistry: phase3PasskeyRegistry,
+  })
+);
 
 app.use(errorHandler);
 

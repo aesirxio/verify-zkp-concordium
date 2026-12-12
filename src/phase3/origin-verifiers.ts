@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Phase 3 Multi-Wallet Origin Verifier Manager (AX-1A/B/C).
 
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import {
   assertNoPiiInVerdict,
   type OriginWalletId,
@@ -278,6 +278,157 @@ export function createMdlWalletAdapter(config: {
         };
       }
       return config.verifyMdl(req, presentation);
+    },
+  };
+}
+
+export function signPersonaWebhookPayload(
+  rawPayload: string,
+  webhookSecret: string,
+  timestampSec = Math.floor(Date.now() / 1000)
+): string {
+  const mac = createHmac('sha256', webhookSecret).update(`${timestampSec}.${rawPayload}`, 'utf8').digest('hex');
+  return `t=${timestampSec},v1=${mac}`;
+}
+
+function isAtLeastAge(dobIso: string, minAge: number, nowMs: number): boolean {
+  const m = dobIso.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return false;
+  const dobCompact = `${m[1]}${m[2]}${m[3]}`;
+  const ref = new Date(nowMs);
+  const cutoff = `${ref.getUTCFullYear() - minAge}${String(ref.getUTCMonth() + 1).padStart(2, '0')}${String(ref.getUTCDate()).padStart(2, '0')}`;
+  return dobCompact >= '19000101' && dobCompact <= cutoff;
+}
+
+export function createPersonaKycAdapter(config: {
+  webhookSecret?: string;
+  enabled?: boolean;
+  maxSkewSeconds?: number;
+  environment?: WalletCapabilityProfile['environment'];
+}): OriginWalletAdapter {
+  const secret = (config.webhookSecret || '').trim();
+  const enabled = Boolean(config.enabled && secret);
+  const maxSkewSec = config.maxSkewSeconds ?? 300;
+  return {
+    profile: {
+      id: 'persona-kyc',
+      displayName: 'Persona KYC (HMAC-Verified Inquiry -> CIS-4 ZKP)',
+      format: 'persona-inquiry-v1',
+      trustQuality: 'national_authority',
+      supportedPredicates: ['kyc_verified', 'national_authority', 'age_over_18', 'adult', 'eu_resident', 'eu'],
+      enabled,
+      ...(enabled ? {} : { gatedReason: 'PHASE3_PERSONA_ENABLED is off or PHASE3_PERSONA_WEBHOOK_SECRET is unset' }),
+      environment: config.environment ?? 'sandbox',
+      protocol: 'persona-webhook',
+    },
+    buildProtocolRequest(req) {
+      return {
+        protocol: 'persona-webhook',
+        format: 'persona-inquiry-v1',
+        referenceId: req.nonce,
+        origin: req.origin,
+        predicates: req.requestedPredicates,
+      };
+    },
+    async verify(req, presentation, nowMs) {
+      if (!secret) {
+        return { verified: false, verifiedPredicates: [], reason: 'persona_webhook_secret_unconfigured' };
+      }
+      if (!presentation || typeof presentation !== 'object') {
+        return { verified: false, verifiedPredicates: [], reason: 'expected_persona_presentation_object' };
+      }
+      const p = presentation as { rawPayload?: unknown; personaSignature?: unknown };
+      const rawPayload = typeof p.rawPayload === 'string' ? p.rawPayload : '';
+      const sigHeader = typeof p.personaSignature === 'string' ? p.personaSignature.trim() : '';
+      if (!rawPayload.trim() || !sigHeader) {
+        return { verified: false, verifiedPredicates: [], reason: 'missing_persona_payload_or_signature' };
+      }
+
+      const parts = new Map<string, string[]>();
+      for (const seg of sigHeader.split(',')) {
+        const idx = seg.indexOf('=');
+        if (idx <= 0) continue;
+        const k = seg.slice(0, idx).trim();
+        const v = seg.slice(idx + 1).trim();
+        if (!parts.has(k)) parts.set(k, []);
+        parts.get(k)!.push(v);
+      }
+      const tSec = Number(parts.get('t')?.[0]);
+      const v1Sigs = parts.get('v1') ?? [];
+      if (!Number.isInteger(tSec) || v1Sigs.length === 0) {
+        return { verified: false, verifiedPredicates: [], reason: 'malformed_persona_signature' };
+      }
+      if (Math.abs(Math.floor(nowMs / 1000) - tSec) > maxSkewSec) {
+        return { verified: false, verifiedPredicates: [], reason: 'persona_signature_expired' };
+      }
+
+      const expectedMac = createHmac('sha256', secret).update(`${tSec}.${rawPayload}`, 'utf8').digest();
+      let macValid = false;
+      for (const hexSig of v1Sigs) {
+        if (!/^[0-9a-fA-F]{64}$/.test(hexSig)) continue;
+        const cand = Buffer.from(hexSig, 'hex');
+        if (cand.length === expectedMac.length && timingSafeEqual(cand, expectedMac)) {
+          macValid = true;
+          break;
+        }
+      }
+      if (!macValid) {
+        return { verified: false, verifiedPredicates: [], reason: 'invalid_persona_signature' };
+      }
+
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(rawPayload) as Record<string, unknown>;
+      } catch {
+        return { verified: false, verifiedPredicates: [], reason: 'malformed_persona_json' };
+      }
+      const rootData = (parsed.data ?? parsed) as Record<string, unknown>;
+      const eventAttrs = (rootData.attributes ?? {}) as Record<string, unknown>;
+      const nested = (eventAttrs.payload as Record<string, unknown> | undefined)?.data as Record<string, unknown> | undefined;
+      const inquiry = nested ?? rootData;
+      const inquiryId = String(inquiry.id ?? '').trim();
+      const inqAttrs = (inquiry.attributes ?? {}) as Record<string, unknown>;
+      const status = String(inqAttrs.status ?? '').trim().toLowerCase();
+      if (!inquiryId || (status !== 'approved' && status !== 'completed')) {
+        return { verified: false, verifiedPredicates: [], reason: 'persona_inquiry_not_approved' };
+      }
+      const refId = String(inqAttrs['reference-id'] ?? inqAttrs.referenceId ?? '').trim();
+      if (refId && refId !== req.nonce) {
+        return { verified: false, verifiedPredicates: [], reason: 'persona_reference_nonce_mismatch' };
+      }
+
+      const fields = (inqAttrs.fields ?? {}) as Record<string, { value?: unknown } | unknown>;
+      const fieldVal = (k: string): unknown => {
+        const entry = fields[k];
+        return entry && typeof entry === 'object' && 'value' in (entry as Record<string, unknown>)
+          ? (entry as { value?: unknown }).value
+          : inqAttrs[k];
+      };
+      const dob = String(fieldVal('birthdate') ?? '');
+      const country = String(fieldVal('address-country-code') ?? fieldVal('nationality') ?? '').trim().toUpperCase();
+      const proven = new Set<string>(['kyc_verified', 'national_authority']);
+      if (isAtLeastAge(dob, 18, nowMs)) {
+        proven.add('age_over_18');
+        proven.add('adult');
+      }
+      if (EU_COUNTRIES.has(country)) {
+        proven.add('eu_resident');
+        proven.add('eu');
+      }
+      const verifiedPredicates =
+        req.requestedPredicates.length === 0
+          ? [...proven]
+          : req.requestedPredicates.filter((pred) => proven.has(pred));
+      if (req.requestedPredicates.length > 0 && verifiedPredicates.length < req.requestedPredicates.length) {
+        return { verified: false, verifiedPredicates, reason: 'requested_predicates_not_satisfied' };
+      }
+      return {
+        verified: true,
+        verifiedPredicates,
+        issuerId: 'https://withpersona.com',
+        issuerCountry: /^[A-Z]{2}$/.test(country) ? country : undefined,
+        rawSubjectSeed: `persona:${inquiryId}`,
+      };
     },
   };
 }

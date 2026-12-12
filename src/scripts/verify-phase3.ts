@@ -8,6 +8,7 @@ import express from 'express';
 import {
   CONCORDIUM_MAINNET_GENESIS_PREFIX,
   assertNoPiiInVerdict,
+  buildConcordiumCis4Web3IdProofRequest,
   meetsTrustQuality,
   validateGenesisNetworkRef,
 } from '../phase3/contracts.js';
@@ -21,6 +22,8 @@ import {
   createEudiAgeAdapter,
   createEudiPidAdapter,
   createMdlWalletAdapter,
+  createPersonaKycAdapter,
+  signPersonaWebhookPayload,
 } from '../phase3/origin-verifiers.js';
 import {
   issueTestSdJwtVc,
@@ -86,6 +89,7 @@ async function main(): Promise<void> {
     'credential_revoked'
   );
 
+  const personaSecret = 'whsec_aesirx_phase3_test';
   // 3. Inert-by-default Express router returns 503 on writes while exposing capabilities
   const manager = new Phase3PresentationManager({
     adapters: [
@@ -93,6 +97,7 @@ async function main(): Promise<void> {
       createEudiAgeAdapter({ trustedIssuers: [ageIssuer], environment: 'sandbox' }),
       createMdlWalletAdapter({ walletId: 'google-mdl', enabled: false }),
       createMdlWalletAdapter({ walletId: 'apple-mdl', enabled: false }),
+      createPersonaKycAdapter({ webhookSecret: personaSecret, enabled: true, environment: 'sandbox' }),
     ],
   });
   const passkeys = new DerivedPasskeyRegistry({ attestationSecret: 'ax1-test-secret' });
@@ -117,7 +122,7 @@ async function main(): Promise<void> {
       profiles: Array<{ id: string }>;
     };
     assert.equal(capRes.phase3Enabled, false);
-    assert.equal(capRes.profiles.length, 4);
+    assert.equal(capRes.profiles.length, 5);
     const blocked = await fetch(`http://127.0.0.1:${dPort}/v2/phase3/presentations`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -276,6 +281,97 @@ async function main(): Promise<void> {
       body: JSON.stringify({ tenant: 'aesirx-site-1', reason: 'device_lost' }),
     });
     assert.equal(rev.status, 200);
+
+    // 5. Persona KYC Origin Wallet -> HMAC-SHA256 verified -> zero-PII verdict + CIS-4 ZKP request
+    const personaPres = await (
+      await fetch(`${base}/v2/phase3/presentations`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          walletId: 'persona-kyc',
+          origin: base,
+          tenant: 'aesirx-site-1',
+          purpose: 'age_and_eu_check',
+          requestedPredicates: ['kyc_verified', 'age_over_18', 'eu_resident'],
+        }),
+      })
+    ).json() as { request: { sessionId: string; nonce: string } };
+
+    const personaRaw = JSON.stringify({
+      data: {
+        id: 'inq_aesirx_001',
+        attributes: {
+          status: 'approved',
+          'reference-id': personaPres.request.nonce,
+          fields: {
+            'name-first': { value: 'Freja' },
+            birthdate: { value: '1991-05-05' },
+            'address-country-code': { value: 'DK' },
+          },
+        },
+      },
+    });
+    const personaVer = await fetch(`${base}/v2/phase3/presentations/${personaPres.request.sessionId}/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        origin: base,
+        tenant: 'aesirx-site-1',
+        presentation: {
+          rawPayload: personaRaw,
+          personaSignature: signPersonaWebhookPayload(personaRaw, personaSecret),
+        },
+      }),
+    });
+    assert.equal(personaVer.status, 200);
+    const { verdict: pVerdict } = (await personaVer.json()) as {
+      verdict: { status: string; walletId: string; verifiedPredicates: string[]; issuerCountry?: string };
+    };
+    assert.equal(pVerdict.status, 'verified');
+    assert.equal(pVerdict.walletId, 'persona-kyc');
+    assert.equal(pVerdict.issuerCountry, 'DK');
+    assertNoPiiInVerdict(pVerdict);
+    assert.equal(JSON.stringify(pVerdict).includes('Freja'), false);
+
+    // Tampered Persona HMAC signature fails closed (422)
+    const badPres = await (
+      await fetch(`${base}/v2/phase3/presentations`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          walletId: 'persona-kyc',
+          origin: base,
+          tenant: 'aesirx-site-1',
+          purpose: 'age_and_eu_check',
+          requestedPredicates: ['age_over_18'],
+        }),
+      })
+    ).json() as { request: { sessionId: string } };
+    const badPersonaVer = await fetch(`${base}/v2/phase3/presentations/${badPres.request.sessionId}/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        origin: base,
+        tenant: 'aesirx-site-1',
+        presentation: {
+          rawPayload: personaRaw,
+          personaSignature: signPersonaWebhookPayload(personaRaw, 'wrong_secret'),
+        },
+      }),
+    });
+    assert.equal(badPersonaVer.status, 422);
+
+    // CIS-4 Web3IdProofRequest builder
+    const cis4Req = buildConcordiumCis4Web3IdProofRequest({
+      network: 'mainnet',
+      issuerContractIndex: 9912,
+      challenge: 'a'.repeat(64),
+      minAge: 18,
+      allowedCountries: ['DK', 'DE'],
+      referenceDate: new Date('2026-12-12T00:00:00Z'),
+    });
+    assert.equal(cis4Req.credentialStatements[0].id, 'did:ccd:mainnet:sci:9912:0');
+    assert.equal(cis4Req.credentialStatements[0].statement.length, 2);
   } finally {
     srv.close();
     await once(srv, 'close');

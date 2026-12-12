@@ -10,6 +10,8 @@ import {
   PHASE3_DERIVED_PASSKEY_ENABLED,
   PHASE3_EUDI_ENABLED,
   PHASE3_GOOGLE_MDL_ENABLED,
+  PHASE3_PERSONA_ENABLED,
+  PHASE3_PERSONA_WEBHOOK_SECRET,
   PHASE3_TRUSTED_ISSUERS_JSON,
   PHASE3_WALLETS_ENABLED,
   PORT,
@@ -30,6 +32,7 @@ import {
   createEudiAgeAdapter,
   createEudiPidAdapter,
   createMdlWalletAdapter,
+  createPersonaKycAdapter,
 } from './phase3/origin-verifiers.js';
 import type { TrustedSdJwtIssuer } from './phase3/sd-jwt.js';
 import { errorHandler } from './middleware/errors.js';
@@ -87,6 +90,11 @@ const phase3Manager = new Phase3PresentationManager({
     createEudiAgeAdapter({ trustedIssuers: phase3TrustedIssuers, enabled: PHASE3_EUDI_ENABLED && phase3TrustedIssuers.length > 0 }),
     createMdlWalletAdapter({ walletId: 'google-mdl', enabled: PHASE3_GOOGLE_MDL_ENABLED && false }),
     createMdlWalletAdapter({ walletId: 'apple-mdl', enabled: PHASE3_APPLE_MDL_ENABLED && false }),
+    createPersonaKycAdapter({
+      webhookSecret: PHASE3_PERSONA_WEBHOOK_SECRET,
+      enabled: PHASE3_PERSONA_ENABLED && Boolean(PHASE3_PERSONA_WEBHOOK_SECRET),
+      environment: NETWORK === 'mainnet' ? 'production' : 'sandbox',
+    }),
   ],
 });
 const phase3PasskeyRegistry = new DerivedPasskeyRegistry({

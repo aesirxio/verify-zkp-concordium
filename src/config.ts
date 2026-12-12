@@ -126,6 +126,9 @@ export const PHASE3_GOOGLE_MDL_ENABLED =
   (process.env.PHASE3_GOOGLE_MDL_ENABLED || 'false').toLowerCase() === 'true';
 export const PHASE3_APPLE_MDL_ENABLED =
   (process.env.PHASE3_APPLE_MDL_ENABLED || 'false').toLowerCase() === 'true';
+export const PHASE3_PERSONA_ENABLED =
+  (process.env.PHASE3_PERSONA_ENABLED || 'false').toLowerCase() === 'true';
+export const PHASE3_PERSONA_WEBHOOK_SECRET = process.env.PHASE3_PERSONA_WEBHOOK_SECRET || '';
 export const PHASE3_DERIVED_PASSKEY_ENABLED =
   (process.env.PHASE3_DERIVED_PASSKEY_ENABLED || 'false').toLowerCase() === 'true';
 export const PHASE3_ATTESTATION_SECRET = process.env.PHASE3_ATTESTATION_SECRET || '';

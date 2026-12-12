@@ -18,13 +18,15 @@ export type OriginWalletId =
   | 'eudi-pid'
   | 'eudi-age'
   | 'google-mdl'
-  | 'apple-mdl';
+  | 'apple-mdl'
+  | 'persona-kyc';
 
 export type WalletProofFormat =
   | 'concordium-web3id'
   | 'dc+sd-jwt'
   | 'mso_mdoc'
-  | 'mso_mdoc_zk';
+  | 'mso_mdoc_zk'
+  | 'persona-inquiry-v1';
 
 export type VerificationEnvironment = 'production' | 'testnet' | 'sandbox' | 'fixture';
 
@@ -37,7 +39,7 @@ export interface WalletCapabilityProfile {
   enabled: boolean;
   gatedReason?: string;
   environment: VerificationEnvironment;
-  protocol: 'openid4vp' | 'concordium-web3id' | 'digital-credentials-api';
+  protocol: 'openid4vp' | 'concordium-web3id' | 'digital-credentials-api' | 'persona-webhook';
 }
 
 export interface Phase3PresentationRequest {
@@ -178,4 +180,57 @@ export function assertNoPiiInVerdict(verdict: unknown): void {
     }
   };
   walk(verdict);
+}
+
+export interface ConcordiumCis4ZkpRequest {
+  challenge: string;
+  credentialStatements: Array<{
+    id: string;
+    type: string[];
+    statement: Array<
+      | { type: 'AttributeInRange'; attributeTag: 'dob'; lower: string; upper: string }
+      | { type: 'AttributeInSet'; attributeTag: 'countryOfResidence' | 'nationality'; set: string[] }
+    >;
+  }>;
+}
+
+export function buildConcordiumCis4Web3IdProofRequest(options: {
+  network: 'mainnet' | 'testnet';
+  issuerContractIndex: number;
+  issuerContractSubindex?: number;
+  challenge: string;
+  minAge?: number;
+  allowedCountries?: readonly string[];
+  referenceDate?: Date;
+}): ConcordiumCis4ZkpRequest {
+  const statements: ConcordiumCis4ZkpRequest['credentialStatements'][number]['statement'] = [];
+  const ref = options.referenceDate ?? new Date();
+  if (typeof options.minAge === 'number' && Number.isInteger(options.minAge) && options.minAge > 0) {
+    const cutoffYear = ref.getUTCFullYear() - options.minAge;
+    const mm = String(ref.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(ref.getUTCDate()).padStart(2, '0');
+    statements.push({
+      type: 'AttributeInRange',
+      attributeTag: 'dob',
+      lower: '19000101',
+      upper: `${cutoffYear}${mm}${dd}`,
+    });
+  }
+  if (options.allowedCountries && options.allowedCountries.length > 0) {
+    statements.push({
+      type: 'AttributeInSet',
+      attributeTag: 'countryOfResidence',
+      set: [...new Set(options.allowedCountries.map((c) => c.trim().toUpperCase()).filter(Boolean))].sort(),
+    });
+  }
+  return {
+    challenge: options.challenge,
+    credentialStatements: [
+      {
+        id: `did:ccd:${options.network}:sci:${options.issuerContractIndex}:${options.issuerContractSubindex ?? 0}`,
+        type: ['VerifiableCredential', 'ConcordiumVerifiableCredential'],
+        statement: statements,
+      },
+    ],
+  };
 }
